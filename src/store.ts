@@ -40,7 +40,7 @@ export type Item = JobItem | BleepItem;
 export type Prefs = {
   filter: "all" | "open" | "done";
   kind: "all" | "job" | "bleep";
-  sort: "triage" | "newest";
+  sort: "triage" | "triageTime" | "newest" | "custom";
   search: string;
 };
 
@@ -48,13 +48,15 @@ export type DB = {
   version: number;
   items: Item[];
   prefs: Prefs;
+  customOrder: string[];
 };
 
 const KEY = "taskmedic:v2";
 const DEFAULT: DB = {
   version: 2,
   items: [],
-  prefs: { filter: "open", kind: "all", sort: "triage", search: "" }
+  prefs: { filter: "open", kind: "all", sort: "triage", search: "" },
+  customOrder: []
 };
 
 function uid(): string {
@@ -68,6 +70,12 @@ export async function loadDB(): Promise<DB> {
   if (!db.version) db.version = 2;
   if (!db.prefs) db.prefs = structuredClone(DEFAULT.prefs);
   if (!db.items) db.items = [];
+  if (!Array.isArray(db.customOrder)) db.customOrder = [];
+  const itemIdSet = new Set(db.items.map((x) => x.id));
+  db.customOrder = db.customOrder.filter((id) => itemIdSet.has(id));
+  db.items.forEach((it) => {
+    if (!db.customOrder.includes(it.id)) db.customOrder.push(it.id);
+  });
   return db;
 }
 
@@ -105,7 +113,11 @@ export function addProgress(arr: ProgressNote[], text: string): ProgressNote[] {
 }
 
 export function toggleChecklist(arr: ChecklistItem[], id: string): ChecklistItem[] {
-  return arr.map(x => x.id === id ? { ...x, done: !x.done } : x);
+  return arr.map((x) => {
+    if (x.id !== id) return x;
+    const nextDone = !x.done;
+    return { ...x, done: nextDone, t: nextDone ? Date.now() : x.t };
+  });
 }
 
 export function removeById<T extends { id: string }>(arr: T[], id: string): T[] {
@@ -134,8 +146,20 @@ export function selectVisible(items: Item[], prefs: Prefs): Item[] {
 
 export function sortItems(items: Item[], sort: Prefs["sort"]): Item[] {
   const list = [...items];
+  if (sort === "custom") return list;
   if (sort === "newest") {
     list.sort((a,b) => b.createdAt - a.createdAt);
+    return list;
+  }
+  if (sort === "triageTime") {
+    list.sort((a,b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      const ra = urgencyRank(a.urgency), rb = urgencyRank(b.urgency);
+      if (ra !== rb) return ra - rb;
+      const ta = a.createdAt, tb = b.createdAt;
+      if (ta !== tb) return ta - tb;
+      return (a.reviewBy ?? Number.POSITIVE_INFINITY) - (b.reviewBy ?? Number.POSITIVE_INFINITY);
+    });
     return list;
   }
   list.sort((a,b) => {
@@ -146,6 +170,21 @@ export function sortItems(items: Item[], sort: Prefs["sort"]): Item[] {
     const rbb = b.reviewBy ?? Number.POSITIVE_INFINITY;
     if (rba !== rbb) return rba - rbb;
     return a.createdAt - b.createdAt;
+  });
+  return list;
+}
+
+export function sortItemsCustom(items: Item[], customOrder: string[]): Item[] {
+  const list = [...items];
+  const rank = new Map<string, number>();
+  customOrder.forEach((id, idx) => rank.set(id, idx));
+  list.sort((a, b) => {
+    const ra = rank.get(a.id);
+    const rb = rank.get(b.id);
+    if (ra === undefined && rb === undefined) return a.createdAt - b.createdAt;
+    if (ra === undefined) return 1;
+    if (rb === undefined) return -1;
+    return ra - rb;
   });
   return list;
 }
